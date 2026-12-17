@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Failed asserts in a worker keep their detailed diff and any `pytest_assertrepr_compare` output.
+  Tests now run inside the `pytest_runtest_protocol` hook, so plugins that wrap it work in workers.
+
 ## 0.2.0
 
 - A test file now stays on one worker, and a worker with nothing left steals the back half of
