@@ -55,6 +55,38 @@ def test_failure_keeps_traceback_and_captured_output(pytester, run):
     )
 
 
+def test_failed_assert_keeps_its_explanation(pytester, run):
+    """pytest installs the comparison hook in a pytest_runtest_protocol wrapper."""
+    pytester.makeconftest(
+        """
+        def pytest_assertrepr_compare(op, left, right):
+            if left == "custom":
+                return ["MARKER-CUSTOM"]
+        """
+    )
+    pytester.makepyfile(
+        test_diff="""
+        def test_list(): assert [1, 2, 3] == [1, 9, 3]
+        def test_custom(): assert "custom" == "other"
+        """
+    )
+    result = run(workers=1)
+    result.stdout.fnmatch_lines(["*At index 1 diff: 2 != 9*", "*MARKER-CUSTOM*"])
+
+
+def test_filterwarnings_applies_in_workers(pytester, run):
+    """Older pytest versions apply the ini filters only in a pytest_runtest_protocol wrapper."""
+    pytester.makeini("[pytest]\nfilterwarnings = error")
+    pytester.makepyfile(
+        test_warns="""
+        import warnings
+
+        def test_warns(): warnings.warn("deliberate")
+        """
+    )
+    run(workers=1).assert_outcomes(failed=1)
+
+
 def test_skip_reason_survives_serialization(pytester, run):
     """JSON has no tuples, and the terminal reporter asserts a skip's longrepr is one."""
     pytester.makepyfile(

@@ -384,11 +384,9 @@ def _crash_report(item: pytest.Item, wid: int, status: int) -> TestReport:
 
 
 def _worker_main(session: pytest.Session, sock: socket.socket, wid: int, capman: Any) -> int:
-    config = session.config
     try:
-        reporter = config.pluginmanager.getplugin("terminalreporter")
-        if reporter is not None:
-            config.pluginmanager.unregister(reporter)
+        # The terminal reporter stays registered: pytest highlights assertion diffs through it. It
+        # prints nothing here, because the hooks it reports on only fire in the controller.
         if capman:
             capman.stop_global_capturing()
             capman.start_global_capturing()
@@ -409,9 +407,29 @@ def _worker_main(session: pytest.Session, sock: socket.socket, wid: int, capman:
             sock.close()
 
 
+class _Protocol:
+    """Runs a test inside pytest_runtest_protocol, so plugins that wrap that hook see it."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_protocol(self, item: pytest.Item, nextitem: pytest.Item | None) -> bool:
+        location = list(item.location)
+        _send(self._sock, {"t": "start", "nodeid": item.nodeid, "location": location})
+        # log=False keeps pytest_runtest_logreport out of the worker: the controller is the
+        # only process that fires it, so terminal output and result files stay single-writer.
+        for report in runtestprotocol(item, log=False, nextitem=nextitem):
+            data = item.config.hook.pytest_report_to_serializable(config=item.config, report=report)
+            _send(self._sock, {"t": "report", "data": data})
+        _send(self._sock, {"t": "finish", "nodeid": item.nodeid, "location": location})
+        return True
+
+
 def _worker_loop(session: pytest.Session, sock: socket.socket) -> None:
     config = session.config
     items = session.items
+    config.pluginmanager.register(_Protocol(sock))
     while True:
         _send(sock, {"t": "idle"})
         try:
@@ -423,11 +441,4 @@ def _worker_loop(session: pytest.Session, sock: socket.socket) -> None:
             return
         item = items[message["i"]]
         nextitem = items[message["next"]] if message["next"] is not None else None
-        location = list(item.location)
-        _send(sock, {"t": "start", "nodeid": item.nodeid, "location": location})
-        # log=False keeps pytest_runtest_logreport out of the worker: the controller is the
-        # only process that fires it, so terminal output and result files stay single-writer.
-        for report in runtestprotocol(item, log=False, nextitem=nextitem):
-            data = config.hook.pytest_report_to_serializable(config=config, report=report)
-            _send(sock, {"t": "report", "data": data})
-        _send(sock, {"t": "finish", "nodeid": item.nodeid, "location": location})
+        config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
